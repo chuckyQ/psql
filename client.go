@@ -178,6 +178,17 @@ func (c *Client) QuerySingleRaw(ctx context.Context, query string, args ...any) 
 	return nullRows[0], dataRows[0], columns, types, nil
 }
 
+func (c *Client) Execute(ctx context.Context, query string, args ...any) error {
+	id, conn, err := c.pool.getConn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.pool.release(id, conn)
+
+	_, _, _, _, err = conn.ExecPrepared(ctx, query, args...)
+	return err
+}
+
 func NewClient(ctx context.Context, config Config) (*Client, error) {
 
 	defaultConfig := Config{
