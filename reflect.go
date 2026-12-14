@@ -1,7 +1,9 @@
 package psql
 
 import (
+	"database/sql"
 	"encoding"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -264,33 +266,57 @@ func setStructValue(dst reflect.Value, fields []string, values []string, nulls [
 }
 
 func setStringValue(field reflect.Value, null bool, value string) error {
-	// Handle NULL.
+
+	if !field.IsValid() {
+		return errors.New("invalid destination field")
+	}
+
+	if !field.CanSet() {
+		return fmt.Errorf("field %s cannot be set", field.Type())
+	}
+
+	// Handle SQL NULL.
 	if null {
+
+		// Pointer, map, slice, and interface fields can be nil.
 		switch field.Kind() {
 		case reflect.Pointer,
 			reflect.Map,
 			reflect.Slice,
-			reflect.Interface:
+			reflect.Interface,
+			reflect.Func,
+			reflect.Chan:
 			field.SetZero()
 			return nil
-		default:
-			return fmt.Errorf("cannot assign NULL to %s", field.Type())
 		}
+
+		// Support database/sql nullable types.
+		if field.CanAddr() {
+			if scanner, ok := field.Addr().Interface().(sql.Scanner); ok {
+				return scanner.Scan(nil)
+			}
+		}
+
+		return fmt.Errorf(
+			"cannot assign SQL NULL to %s",
+			field.Type(),
+		)
 	}
 
 	// Handle *string, *int, *bool, etc.
 	if field.Kind() == reflect.Pointer {
 		if field.IsNil() {
-			field.Set(
-				reflect.New(field.Type().Elem()),
-			)
+			field.Set(reflect.New(field.Type().Elem()))
 		}
 
-		return setStringValue(
-			field.Elem(),
-			false,
-			value,
-		)
+		return setStringValue(field.Elem(), false, value)
+	}
+
+	// Support database/sql nullable types and custom scanners.
+	if field.CanAddr() {
+		if scanner, ok := field.Addr().Interface().(sql.Scanner); ok {
+			return scanner.Scan(value)
+		}
 	}
 
 	switch field.Kind() {
@@ -301,72 +327,34 @@ func setStringValue(field reflect.Value, null bool, value string) error {
 	case reflect.Bool:
 		v, err := strconv.ParseBool(value)
 		if err != nil {
-			return fmt.Errorf(
-				"invalid bool %q: %w",
-				value,
-				err,
-			)
+			return fmt.Errorf("invalid bool %q: %w", value, err)
 		}
 
 		field.SetBool(v)
 		return nil
 
-	case reflect.Int,
-		reflect.Int8,
-		reflect.Int16,
-		reflect.Int32,
-		reflect.Int64:
-
-		v, err := strconv.ParseInt(
-			value,
-			10,
-			field.Type().Bits(),
-		)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v, err := strconv.ParseInt(value, 10, field.Type().Bits())
 		if err != nil {
-			return fmt.Errorf(
-				"invalid integer %q: %w",
-				value,
-				err,
-			)
+			return fmt.Errorf("invalid integer %q: %w", value, err)
 		}
 
 		field.SetInt(v)
 		return nil
 
-	case reflect.Uint,
-		reflect.Uint8,
-		reflect.Uint16,
-		reflect.Uint32,
-		reflect.Uint64:
-
-		v, err := strconv.ParseUint(
-			value,
-			10,
-			field.Type().Bits(),
-		)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v, err := strconv.ParseUint(value, 10, field.Type().Bits())
 		if err != nil {
-			return fmt.Errorf(
-				"invalid unsigned integer %q: %w",
-				value,
-				err,
-			)
+			return fmt.Errorf("invalid unsigned integer %q: %w", value, err)
 		}
 
 		field.SetUint(v)
 		return nil
 
 	case reflect.Float32, reflect.Float64:
-
-		v, err := strconv.ParseFloat(
-			value,
-			field.Type().Bits(),
-		)
+		v, err := strconv.ParseFloat(value, field.Type().Bits())
 		if err != nil {
-			return fmt.Errorf(
-				"invalid float %q: %w",
-				value,
-				err,
-			)
+			return fmt.Errorf("invalid float %q: %w", value, err)
 		}
 
 		field.SetFloat(v)
